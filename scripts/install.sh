@@ -1,0 +1,43 @@
+#!/bin/bash
+# Installs remote-shell as a login agent and publishes it on your tailnet via `tailscale serve`.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+NODE="$(command -v node)"
+TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+LABEL=com.remote-shell
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+PORT="${PORT:-7681}"
+HTTPS_PORT="${HTTPS_PORT:-8443}"   # 443 is used by other apps (e.g. OpenCode)
+
+cd "$DIR" && npm install --silent
+
+ALLOWED="${ALLOWED_USERS:-$("$TS" status --json | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["User"][str(d["Self"]["UserID"])]["LoginName"])')}"
+[ -n "$ALLOWED" ] || { echo "Could not detect your Tailscale login; rerun with ALLOWED_USERS=you@example.com"; exit 1; }
+
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$NODE</string><string>$DIR/server.js</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PORT</key><string>$PORT</string>
+    <key>ALLOWED_USERS</key><string>$ALLOWED</string>
+    <key>SHELL</key><string>$SHELL</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/remote-shell.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/remote-shell.log</string>
+</dict></plist>
+PL
+
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+
+"$TS" serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$PORT"
+echo
+echo "Open on your phone: https://$("$TS" status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'):$HTTPS_PORT/"
