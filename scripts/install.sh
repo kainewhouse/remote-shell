@@ -15,6 +15,28 @@ ALLOWED="${ALLOWED_USERS:-$("$TS" status --json | python3 -c 'import json,sys;d=
 [ -n "$ALLOWED" ] || { echo "Could not detect your Tailscale login; rerun with ALLOWED_USERS=you@example.com"; exit 1; }
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+APP="$HOME/Applications/Remote Shell.app"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  mkdir -p "$HOME/Applications"
+  staging=$(mktemp -d "$HOME/Applications/.remote-shell.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  ALLOWED_USERS="$ALLOWED" PORT="$PORT" SHELL="$SHELL" ./scripts/build-mac-app.sh "$staging/Remote Shell.app"
+  if [[ -e "$APP" ]]; then
+    # Replace only our own app, signed with the same identity.
+    requirement=$(codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p')
+    [[ -n "$requirement" ]] || { echo "No designated requirement for $APP" >&2; exit 1; }
+    codesign --verify --strict -R="$requirement" "$staging/Remote Shell.app"
+    mv "$APP" "$staging/previous.app"
+  fi
+  if ! mv "$staging/Remote Shell.app" "$APP"; then
+    if [[ -d "$staging/previous.app" ]]; then mv "$staging/previous.app" "$APP"; fi
+    exit 1
+  fi
+  python3 scripts/write-agent.py "$APP" "$PLIST" "$LABEL"
+elif [[ -e "$APP" ]]; then
+  echo "Remote Shell.app exists. Set CODESIGN_IDENTITY to its original signing identity to update it." >&2
+  exit 1
+else
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +56,8 @@ cat > "$PLIST" <<PL
   <key>StandardErrorPath</key><string>$HOME/Library/Logs/remote-shell.log</string>
 </dict></plist>
 PL
+fi
+plutil -lint "$PLIST"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"

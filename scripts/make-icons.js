@@ -29,5 +29,15 @@ function png(size, file) {
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 2;
   fs.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
 }
-const out = path.join(__dirname, '..', 'public');
-png(180, path.join(out, 'icon-180.png')); png(512, path.join(out, 'icon-512.png'));
+if (process.argv[2] === '--iconset') {
+  const out = process.argv[3];
+  fs.mkdirSync(out, { recursive: true });
+  for (const n of [16, 32, 128, 256, 512]) {
+    png(n, path.join(out, `icon_${n}x${n}.png`));
+    png(n * 2, path.join(out, `icon_${n}x${n}@2x.png`));
+  }
+} else {
+  const out = path.join(__dirname, '..', 'public');
+  png(180, path.join(out, 'icon-180.png'));
+  png(512, path.join(out, 'icon-512.png'));
+}

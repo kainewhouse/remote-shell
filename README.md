@@ -28,6 +28,21 @@ Then on your iPhone open the printed `https://<laptop>.<tailnet>.ts.net:8443/` i
 
 Logs: `~/Library/Logs/remote-shell.log`. Remove with `./scripts/uninstall.sh`.
 
+## macOS file access
+
+The login shell runs as your account. macOS tracks access to protected folders separately for the app that started it. In the basic installation this is the shared Node executable. To give Remote Shell its own identity, use a signing certificate from your keychain. Run these commands from the project directory after saving work and closing existing sessions. Installation restarts the service.
+
+```bash
+security find-identity -v -p codesigning
+CODESIGN_IDENTITY="your signing identity or certificate hash" ./scripts/install.sh
+```
+
+The signed installation creates `~/Applications/Remote Shell.app`. Use the same signing identity on updates. The app bundles the server, web files and runtime dependencies. It starts the installed Node executable and keeps a separate signed parent process alive. Rebuild with the signed installer after changing the server or web files. The app does not accept arbitrary command arguments or inherit the development authentication override.
+
+Review **System Settings → Privacy & Security → Files & Folders** for folder access. **Full Disk Access** gives every remote session broad access to protected data. Grant it only to the dedicated Remote Shell app if needed. Never grant it to a shared Node installation for this purpose. The service trusts identity headers from the local Tailscale proxy. Other processes on this Mac can also reach the loopback port, so this setup assumes a trusted local environment. Keep the device and login allowlists narrow.
+
+After removing the service, also remove the dedicated app from Privacy & Security and delete `~/Applications/Remote Shell.app` if you no longer use it.
+
 ## Notes
 - Uses HTTPS port 8443 so it does not clash with other `tailscale serve` apps on 443 (set `HTTPS_PORT` to change).
 - The laptop must be awake. If the lid is closed on battery it will sleep; plug in, or `caffeinate -s` / Amphetamine.
