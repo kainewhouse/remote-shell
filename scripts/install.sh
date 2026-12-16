@@ -7,7 +7,7 @@ TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 LABEL=com.remote-shell
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 PORT="${PORT:-7681}"
-HTTPS_PORT="${HTTPS_PORT:-8443}"   # 443 is used by other apps (e.g. OpenCode)
+HTTPS_PORT="${HTTPS_PORT:-8443}"   # leaves 443 free for other `tailscale serve` apps
 
 cd "$DIR" && npm install --silent
 
@@ -20,7 +20,11 @@ if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   mkdir -p "$HOME/Applications"
   staging=$(mktemp -d "$HOME/Applications/.remote-shell.XXXXXX")
   trap 'rm -rf "$staging"' EXIT
-  ALLOWED_USERS="$ALLOWED" PORT="$PORT" SHELL="$SHELL" ./scripts/build-mac-app.sh "$staging/Remote Shell.app"
+  # Updates keep the installed bundle ID, because macOS ties privacy grants to it.
+  if [[ -z "${BUNDLE_ID:-}" && -e "$APP" ]]; then
+    BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
+  fi
+  BUNDLE_ID="${BUNDLE_ID:-}" ALLOWED_USERS="$ALLOWED" PORT="$PORT" SHELL="$SHELL" ./scripts/build-mac-app.sh "$staging/Remote Shell.app"
   if [[ -e "$APP" ]]; then
     # Replace only our own app, signed with the same identity.
     requirement=$(codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p')

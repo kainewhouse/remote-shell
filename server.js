@@ -39,7 +39,9 @@ if (!DEV_NO_AUTH && ALLOWED.length === 0) {
 }
 
 function authorized(req) {
-  if (DEV_NO_AUTH) return true;
+  // Without auth, still insist on a localhost Host header so a web page cannot reach
+  // the dev server by pointing its own domain at 127.0.0.1 (DNS rebinding).
+  if (DEV_NO_AUTH) return /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || '');
   const login = String(req.headers['tailscale-user-login'] || '').toLowerCase();
   return ALLOWED.includes(login);
 }
@@ -123,7 +125,6 @@ const STATIC = {
   '/icon-512.png': [PUB, 'icon-512.png'],
   '/vendor/xterm.js': [NM, '@xterm/xterm/lib/xterm.js'],
   '/vendor/xterm.css': [NM, '@xterm/xterm/css/xterm.css'],
-  '/vendor/addon-fit.js': [NM, '@xterm/addon-fit/lib/addon-fit.js'],
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.png': 'image/png' };
 

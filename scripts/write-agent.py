@@ -8,11 +8,13 @@ app = Path(app).resolve()
 binary = app / 'Contents/MacOS/RemoteShell'
 if not binary.is_file():
     raise SystemExit(f'Missing {binary}')
+with open(app / 'Contents/Info.plist', 'rb') as f:
+    bundle_id = plistlib.load(f)['CFBundleIdentifier']
 log = str(Path.home() / 'Library/Logs' / (label.removeprefix('com.') + '.log'))
 job = {
     'Label': label,
     'ProgramArguments': [str(binary)],
-    'AssociatedBundleIdentifiers': ['com.thinkoff.remoteshell'],
+    'AssociatedBundleIdentifiers': [bundle_id],
     'RunAtLoad': True,
     'KeepAlive': True,
     'StandardOutPath': log,

@@ -19,14 +19,11 @@ cp -R node_modules/ws "$MOD/"
 cp -R node_modules/node-pty/{lib,package.json,LICENSE} "$MOD/node-pty/"
 cp -R "node_modules/node-pty/prebuilds/darwin-$ARCH" "$MOD/node-pty/prebuilds/"
 chmod +x "$MOD/node-pty/prebuilds/darwin-$ARCH/spawn-helper"
-for pkg in xterm addon-fit; do
-    mkdir -p "$MOD/@xterm/$pkg"
-    cp -R "node_modules/@xterm/$pkg/lib" "node_modules/@xterm/$pkg/LICENSE" "$MOD/@xterm/$pkg/"
-done
-cp -R node_modules/@xterm/xterm/css "$MOD/@xterm/xterm/"
+mkdir -p "$MOD/@xterm/xterm"
+cp -R node_modules/@xterm/xterm/{lib,css,LICENSE} "$MOD/@xterm/xterm/"
 plutil -create xml1 "$PLIST"
 field() { plutil -insert "$1" -string "$2" "$PLIST"; }
-field CFBundleIdentifier com.thinkoff.remoteshell
+field CFBundleIdentifier "${BUNDLE_ID:-com.remote-shell.app}"
 field CFBundleName 'Remote Shell'
 field CFBundleDisplayName 'Remote Shell'
 field CFBundleExecutable RemoteShell
