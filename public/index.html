@@ -8,8 +8,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Shell">
 <meta name="theme-color" content="#151526">
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.json?v=ink">
+<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=ink">
 <link rel="stylesheet" href="/vendor/xterm.css">
 <link rel="stylesheet" href="/style.css">
 <title>Shell</title>
@@ -28,7 +28,7 @@
 
 <div id="app">
   <div id="topsafe"></div>
-  <div id="term"></div>
+  <div id="term"><div id="hbar" hidden></div><div id="toast" hidden></div></div>
 
   <div id="hostbar">
     <button id="pill" aria-label="Sessions">
@@ -37,6 +37,7 @@
       <span id="pill-n"></span>
       <span class="close" id="pill-close" aria-label="Close session"><svg class="ic"><use href="#i-x"/></svg></span>
     </button>
+    <button class="sq" id="edit-btn" aria-label="Edit line">Edit</button>
     <button class="sq" id="new-btn" aria-label="New session"><svg class="ic"><use href="#i-plus"/></svg></button>
     <button class="sq" id="panel-btn" aria-label="Extra keys"><svg class="ic" id="panel-ic"><use href="#i-grid"/></svg><span id="abc" hidden>ABC</span></button>
   </div>
@@ -44,6 +45,8 @@
   <nav id="keys">
     <button data-k="esc">esc</button>
     <button data-k="tab">tab</button>
+    <button data-k="backspace" aria-label="Backspace" id="backspace">⌫</button>
+    <button data-k="paste">paste</button>
     <button data-mod="ctrl">ctrl</button>
     <button data-mod="alt">alt</button>
     <button data-k="left">←</button>
@@ -56,7 +59,7 @@
     <button data-s="-">-</button>
     <button data-k="ctrlc">^C</button>
     <button data-k="ctrld">^D</button>
-    <button data-k="paste">paste</button>
+    <button data-k="clrline" aria-label="Clear line">clr</button>
   </nav>
 
   <section id="panel" hidden>
@@ -79,6 +82,7 @@
       <button class="tab on" data-tab="keys" aria-label="Keys"><svg class="ic"><use href="#i-grid"/></svg></button>
       <button class="tab" data-tab="history" aria-label="History"><svg class="ic"><use href="#i-clock"/></svg></button>
       <span class="sep"></span>
+      <button class="tab txt wide-btn" id="wide-btn" aria-label="Terminal width">↔ fit</button>
       <button class="tab txt" id="font-down" aria-label="Smaller text">A−</button>
       <button class="tab txt" id="font-up" aria-label="Larger text">A+</button>
       <button class="tab green" id="kbd-btn" aria-label="Keyboard"><svg class="ic"><use href="#i-kbd"/></svg></button>
@@ -93,8 +97,34 @@
     <button id="sheet-new" class="wide"><svg class="ic"><use href="#i-plus"/></svg> New session</button>
   </div>
 </div>
+<!-- line editor: a real text field, so iOS selection, Select All, Paste and dictation all work -->
+<div id="paste-sheet" hidden>
+  <div class="sheet-inner">
+    <div class="sheet-head">
+      <strong id="paste-title">Edit line</strong>
+      <button id="paste-all">Select All</button>
+      <button id="paste-close" aria-label="Cancel edit" class="sq"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <textarea id="paste-text" aria-labelledby="paste-title" rows="5" placeholder="Type, or touch and hold to Paste" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+    <div class="paste-actions">
+      <button id="paste-clear" class="wide ghost-wide">Clear</button>
+      <button id="paste-send" class="wide">Done</button>
+      <button id="paste-run" class="wide">Run</button>
+    </div>
+  </div>
+</div>
+<!-- touch-and-hold menu on the terminal -->
+<div id="menu" hidden>
+  <button data-act="paste">Paste</button>
+  <button data-act="select">Select</button>
+  <button data-act="edit">Edit line</button>
+</div>
+<!-- terminal text as a native text field, for iOS selection and Copy -->
+<div id="select-sheet" hidden>
+  <div class="select-head"><strong>Select text</strong><span>Touch and hold to select</span><button id="select-done" class="wide">Done</button></div>
+  <textarea id="select-text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" wrap="off"></textarea>
+</div>
 <script src="/vendor/xterm.js"></script>
-<script src="/vendor/addon-fit.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

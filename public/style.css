@@ -16,9 +16,14 @@ button { font:inherit; color:var(--label); background:var(--key); border:0; bord
 button:active { background:var(--key-on); }
 .ic { width:22px; height:22px; display:block; }
 
-#term { flex:1; min-height:0; padding:6px 0 0 6px; }
+#term { flex:1; min-height:0; padding:6px 0 0 6px; position:relative; overflow:hidden; }
 #term .xterm, #term .xterm-viewport { background-color:var(--bg) !important; }
-#term .xterm { height:100%; }
+#term .xterm { height:100%; will-change:transform; }
+/* horizontal position indicator, shown only in wide mode */
+#hbar { position:absolute; left:6px; bottom:2px; height:3px; border-radius:2px; background:rgba(43,208,122,.45); pointer-events:none; z-index:5; }
+#hbar[hidden], #toast[hidden] { display:none; }
+#toast { position:absolute; left:50%; top:40%; transform:translateX(-50%); z-index:6; pointer-events:none; padding:8px 14px; border-radius:10px;
+  background:rgba(25,27,43,.92); color:var(--fg); font-size:14px; white-space:nowrap; box-shadow:0 2px 12px rgba(0,0,0,.4); }
 
 /* host bar: [ pill ][+][grid] */
 #hostbar { flex:none; display:flex; gap:8px; padding:6px 8px; background:var(--bg); }
@@ -31,11 +36,13 @@ button:active { background:var(--key-on); }
 #pill.bad { color:var(--red); }
 .sq { flex:none; width:48px; height:44px; display:flex; align-items:center; justify-content:center; color:var(--green); border-radius:12px; }
 #abc { font-weight:700; font-size:15px; }
+#edit-btn { color:var(--green); font-weight:600; }
 
 /* accessory key row */
 #keys { flex:none; display:flex; gap:6px; overflow-x:auto; padding:2px 8px calc(6px + env(safe-area-inset-bottom)); background:var(--bg); scrollbar-width:none; }
 #keys::-webkit-scrollbar { display:none; }
 #keys button { flex:none; min-width:42px; height:36px; padding:0 10px; font:15px -apple-system, system-ui, sans-serif; }
+#keys #backspace { font-size:19px; -webkit-touch-callout:none; touch-action:pan-x; }
 body.kbd-open #keys, body.panel-open #keys { padding-bottom:6px; }
 button.on { background:var(--tab-on) !important; color:var(--green) !important; }
 button.lock { background:var(--green) !important; color:#06140c !important; }
@@ -52,6 +59,7 @@ button.lock { background:var(--green) !important; color:#06140c !important; }
 .tab { width:52px; height:44px; display:flex; align-items:center; justify-content:center; background:transparent; color:var(--label); border-radius:12px; }
 .tab.on { background:var(--tab-on); color:var(--green); }
 .tab.txt { width:44px; font-size:15px; font-weight:600; }
+.tab.wide-btn { width:auto; padding:0 10px; white-space:nowrap; }
 .tab.green { color:var(--green); }
 .tabs .sep { flex:1; }
 
@@ -81,4 +89,36 @@ button.lock { background:var(--green) !important; color:#06140c !important; }
 #session-list .meta { color:var(--label); font-size:13px; }
 #session-list .sq { width:40px; height:36px; color:var(--label); }
 .wide { width:100%; height:46px; display:flex; align-items:center; justify-content:center; gap:8px; color:var(--green); background:var(--tab-on); font-weight:600; }
-html, body, #app, #hostbar, .tabs { touch-action:manipulation; } #term { touch-action:pan-y; }
+html, body, #app, #hostbar, .tabs { touch-action:manipulation; } #term { touch-action:none; }
+
+/* paste sheet: iOS only offers its Paste menu on a real text field */
+/* anchored to the top so the iOS keyboard (which opens when you touch the text box) never covers it */
+#paste-sheet { position:fixed; inset:0; background:rgba(0,0,0,.5); display:flex; align-items:flex-start; z-index:11;
+  padding:calc(env(safe-area-inset-top) + 14px) 8px 0; }
+@media (display-mode: standalone) { #paste-sheet { padding-top:calc(env(safe-area-inset-top) + 41px); } }
+#paste-sheet .sheet-inner { border-radius:16px; padding:14px; max-height:none; }
+#paste-sheet[hidden] { display:none; }
+#paste-all { margin-left:auto; margin-right:10px; padding:0 12px; height:44px; font-size:15px; color:var(--green); }
+#paste-text { -webkit-user-select:text; user-select:text; }
+#paste-text { width:100%; height:96px; resize:none; border:0; border-radius:10px; background:var(--key); color:var(--fg); padding:10px 12px; font:16px ui-monospace, Menlo, monospace; outline:none; margin-bottom:10px; }
+.paste-actions { display:flex; gap:10px; }
+.ghost-wide { background:var(--key) !important; color:var(--label) !important; flex:0 0 30%; }
+
+/* touch-and-hold menu, styled like the iOS edit menu */
+#menu { position:fixed; z-index:12; display:flex; background:#2a2c3d; border-radius:10px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.5); }
+#menu[hidden] { display:none; }
+#menu button { background:transparent; color:var(--fg); padding:0 14px; height:40px; font-size:15px; border-radius:0; white-space:nowrap; }
+#menu button + button { border-left:1px solid #3a3d52; }
+#menu button:active { background:#3a3d52; }
+
+/* select-text view */
+#select-sheet { position:fixed; inset:0; z-index:11; display:flex; flex-direction:column; background:var(--bg);
+  padding:calc(env(safe-area-inset-top) + 14px) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+@media (display-mode: standalone) { #select-sheet { padding-top:calc(env(safe-area-inset-top) + 41px); } }
+#select-sheet[hidden] { display:none; }
+.select-head { flex:none; display:flex; align-items:center; gap:10px; padding:0 10px 8px 12px; color:var(--fg); }
+.select-head span { flex:1; color:var(--label); font-size:13px; }
+.select-head .wide { width:auto; padding:0 18px; height:38px; }
+#select-text { flex:1; min-height:0; width:100%; resize:none; border:0; outline:none; background:var(--bg); color:var(--fg);
+  padding:6px 8px; white-space:pre; overflow:auto; font-family:ui-monospace, Menlo, "SF Mono", monospace; -webkit-user-select:text; user-select:text; }
+#term { -webkit-touch-callout:none; }

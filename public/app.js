@@ -17,9 +17,8 @@
       brightBlack: '#84869a', brightRed: '#ff7a7e', brightGreen: '#5ee69a', brightYellow: '#ffd97d', brightBlue: '#82b5ff', brightMagenta: '#d6aaff', brightCyan: '#7ae4ea', brightWhite: '#ffffff',
     },
   });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open($('#term'));
+  const termEl = $('#term');
+  term.open(termEl);
 
   const ta = term.textarea;
   if (ta) for (const [k, v] of Object.entries({ autocorrect: 'off', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' })) ta.setAttribute(k, v);
@@ -42,7 +41,7 @@
     sock.onopen = () => { retry = 0; setStatus('ok'); };
     sock.onmessage = ev => {
       const m = JSON.parse(ev.data);
-      if (m.t === 'o') term.write(m.d);
+      if (m.t === 'o') term.write(m.d, notePrompt);
       else if (m.t === 's') {
         term.reset();
         line.reset();
@@ -76,8 +75,13 @@
   }
 
   const rawSend = d => ws && ws.readyState === 1 && ws.send(JSON.stringify({ t: 'i', d }));
-  const send = d => { line.feed(d); rawSend(d); };
-  term.onResize(({ cols, rows }) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ t: 'r', c: cols, r: rows })));
+  const send = d => { line.feed(d); rawSend(d); followUntil = Date.now() + 1500; };
+  // debounced so a pinch gesture does not spam the shell with SIGWINCH
+  let resizeTimer = null;
+  term.onResize(() => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => ws && ws.readyState === 1 && ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows })), 150);
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && wantOpen && (!ws || ws.readyState > 1)) { retry = 0; connect(sessionId); }
@@ -164,13 +168,35 @@
   }
   term.onData(d => send(withMods(d)));
 
+  // xterm handles Backspace keydown, but some software keyboards send only
+  // editing events for repeats. Forward one delete per actual event, never
+  // start a timer for a keyboard key whose release we might not receive.
+  let backspaceHandled = false;
+  term.onKey(({ domEvent }) => {
+    if (domEvent.key !== 'Backspace') return;
+    backspaceHandled = true;
+    setTimeout(() => { backspaceHandled = false; }, 0);
+  });
+  function keyboardDelete(e) {
+    if (e.inputType !== 'deleteContentBackward' || e.isComposing) return;
+    if (e.type === 'beforeinput') {
+      if (!e.cancelable) return; // handle the corresponding input instead
+      e.preventDefault();
+    }
+    if (!backspaceHandled) send(withMods('\x7f'));
+    backspaceHandled = false;
+  }
+  ta?.addEventListener('beforeinput', keyboardDelete);
+  ta?.addEventListener('input', keyboardDelete);
+
   // ---------- key definitions ----------
   const CSI = '\x1b[';
   const app = () => term.modes.applicationCursorKeysMode;
   const ARROW = { up: 'A', down: 'B', right: 'C', left: 'D', home: 'H', end: 'F' };
   const TILDE = { pgUp: 5, pgDn: 6, del: 3, ins: 2, F5: 15, F6: 17, F7: 18, F8: 19, F9: 20, F10: 21, F11: 23, F12: 24 };
   const SS3 = { F1: 'P', F2: 'Q', F3: 'R', F4: 'S' };
-  const FIXED = { esc: '\x1b', ctrlc: '\x03', ctrld: '\x04', 'Alt-r': '\x1br', '^X^X': '\x18\x18' };
+  // clrline: ^E (end of line) then ^U (delete to start) clears the whole line in zsh and bash
+  const FIXED = { esc: '\x1b', ctrlc: '\x03', ctrld: '\x04', clrline: '\x05\x15', 'Alt-r': '\x1br', '^X^X': '\x18\x18' };
 
   function keySeq(k) {
     const mod = (() => { const m = consumeMods(); return 1 + (m.alt ? 2 : 0) + (m.ctrl ? 4 : 0); })();
@@ -182,11 +208,160 @@
     return FIXED[k] || '';
   }
 
+  // Paste: try the clipboard API first (iOS shows a small "Paste" bubble to allow it).
+  // If that is refused or unavailable, open the line editor, a real text field where
+  // iOS's normal touch-and-hold Paste menu works.
+  const pasteSheet = $('#paste-sheet'), pasteText = $('#paste-text');
   async function paste() {
-    try { const t = await navigator.clipboard.readText(); if (t) term.paste(t); }
-    catch { const t = prompt('Paste text:'); if (t) term.paste(t); }
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t) { term.paste(t); return; }
+    } catch { }
+    openEditor();
   }
 
+  // Where the shell prompt ends. Updated whenever output arrives while nothing has been
+  // typed on the line yet, i.e. right after the shell prints a fresh prompt. A marker
+  // keeps the row correct as scrollback grows.
+  let promptAt = null;
+  const PROMPT_END = /[%$#>❯➜»λ\]] $/;
+  function notePrompt() {
+    const b = term.buffer.active;
+    if (line.buf || line.dirty || b.type === 'alternate' || !b.cursorX) return;
+    if (promptAt) promptAt.marker.dispose();
+    promptAt = { marker: term.registerMarker(0), col: b.cursorX };
+  }
+  const rowFull = l => { const c = l && l.getCell(term.cols - 1); return !!(c && c.getChars()); };
+
+  // The command typed at the shell prompt (all the rows it spans, minus the prompt).
+  // null if there is no recognisable prompt (e.g. inside vim).
+  function currentCommand() {
+    const b = term.buffer.active;
+    if (b.type === 'alternate') return null;
+    const y = b.baseY + b.cursorY;
+    let start = null;
+    if (promptAt && promptAt.marker.line >= 0 && promptAt.marker.line <= y && y - promptAt.marker.line < 60) {
+      const l = b.getLine(promptAt.marker.line);
+      if (l && PROMPT_END.test(l.translateToString(false, 0, promptAt.col))) start = { row: promptAt.marker.line, col: promptAt.col };
+    }
+    if (!start) {           // fallback: a prompt at the start of the cursor's (wrapped) line
+      let top = y;
+      while (top > 0 && b.getLine(top).isWrapped) top--;
+      const m = /[%$#>❯➜»λ\]] /.exec(b.getLine(top).translateToString(true));
+      if (!m) return null;
+      start = { row: top, col: m.index + 2 };
+    }
+    let bot = y;            // the command may continue below the cursor
+    while (bot - y < 60 && b.getLine(bot + 1) && (b.getLine(bot + 1).isWrapped || rowFull(b.getLine(bot))) && b.getLine(bot + 1).translateToString(true)) bot++;
+    let text = '';
+    for (let i = start.row; i <= bot; i++) {
+      const l = b.getLine(i), from = i === start.row ? start.col : 0;
+      if (i === bot) text += l.translateToString(true, from);
+      else if (rowFull(l) || b.getLine(i + 1).isWrapped) text += l.translateToString(false, from);
+      else text += l.translateToString(true, from) + '\n';
+    }
+    return text.trimEnd();
+  }
+
+  // Line editor. Prefilled with the current command; Done/Run replace the shell's line
+  // with whatever is in the box. If no command could be read, the text is just inserted.
+  let editOrig = null;
+  function openEditor() {
+    editOrig = currentCommand();
+    $('#paste-title').textContent = editOrig === null ? 'Insert text' : 'Edit line';
+    pasteText.value = editOrig || '';
+    pasteSheet.hidden = false;
+    pasteText.focus();
+    pasteText.setSelectionRange(pasteText.value.length, pasteText.value.length);
+  }
+  function closePasteSheet(refocus) {
+    // Move directly between text fields while the tap still has user activation.
+    if (refocus && panel.hidden) term.focus();
+    else pasteText.blur();
+    pasteSheet.hidden = true;
+  }
+  function submitPaste(enter) {
+    const t = pasteText.value;
+    closePasteSheet(true);
+    if (editOrig !== null && t !== editOrig) send(FIXED.clrline);
+    if (t && t !== editOrig) term.paste(t);
+    if (enter) send('\r');
+  }
+
+  // Select view: the terminal's text in a native text field, so iOS selection handles,
+  // Select All, Copy, Look Up and Share all work. Wrapped lines are joined back together.
+  const selSheet = $('#select-sheet'), selText = $('#select-text');
+  function openSelect() {
+    const b = term.buffer.active, lines = [];
+    let topLine = 0;
+    for (let i = 0; i < b.length; i++) {
+      const l = b.getLine(i);
+      if (!l) continue;
+      if (i === b.viewportY) topLine = l.isWrapped ? lines.length - 1 : lines.length;
+      if (l.isWrapped && lines.length) lines[lines.length - 1] += l.translateToString(true);
+      else lines.push(l.translateToString(true));
+    }
+    while (lines.length > topLine + 1 && !lines[lines.length - 1]) lines.pop();
+    if (document.activeElement === ta) ta.blur();
+    selText.style.fontSize = term.options.fontSize + 'px';
+    selText.style.lineHeight = (cell().height || term.options.fontSize * 1.2) + 'px';
+    selText.value = lines.join('\n');
+    selSheet.hidden = false;
+    selText.scrollTop = topLine * (cell().height || 16);
+  }
+  function closeSelect() { selText.blur(); selSheet.hidden = true; }
+
+  // touch-and-hold menu
+  const menu = $('#menu');
+  function openMenu(x, y) {
+    menu.hidden = false;
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(8, Math.min(innerWidth - w - 8, x - w / 2)) + 'px';
+    menu.style.top = (y - h - 14 > 50 ? y - h - 14 : y + 24) + 'px';
+  }
+  const closeMenu = () => { menu.hidden = true; };
+  menu.addEventListener('pointerdown', e => e.preventDefault());   // keep the keyboard as it is
+  menu.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    closeMenu();
+    ({ paste, select: openSelect, edit: openEditor })[b.dataset.act]();
+  });
+  document.addEventListener('touchstart', e => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); }, { capture: true, passive: true });
+
+  // Only the accessory key has a directly observable finger-down lifetime.
+  // A short tap uses the regular click path so a swipe never starts a delete.
+  const backspace = $('#backspace');
+  let repeatTimer, skipRelease = false;
+  function stopRepeat() {
+    clearTimeout(repeatTimer);
+    backspace.classList.remove('on');
+  }
+  backspace.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    stopRepeat();
+    skipRelease = false;
+    backspace.setPointerCapture(e.pointerId);
+    const deadline = performance.now() + 8000;
+    const connection = ws;
+    function tick() {
+      if (performance.now() >= deadline || document.hidden || ws !== connection ||
+          !backspace.hasPointerCapture(e.pointerId)) return stopRepeat();
+      skipRelease = true;
+      backspace.classList.add('on');
+      send(withMods('\x7f'));
+      repeatTimer = setTimeout(tick, 85);
+    }
+    repeatTimer = setTimeout(tick, 420);
+  });
+  backspace.addEventListener('pointermove', e => {
+    if (document.elementFromPoint(e.clientX, e.clientY) !== backspace) stopRepeat();
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    backspace.addEventListener(event, stopRepeat);
+  }
+  window.addEventListener('blur', stopRepeat);
+  document.addEventListener('visibilitychange', stopRepeat);
   let lastTap = { k: null, t: 0 };
   function press(b) {
     if (b.dataset.mod) {
@@ -199,12 +374,46 @@
     }
     if (b.dataset.s) return send(withMods(b.dataset.s));
     const k = b.dataset.k;
+    if (k === 'backspace') {
+      if (!skipRelease) send(withMods('\x7f'));
+      skipRelease = false;
+      return;
+    }
     if (k === 'paste') return paste();
     const seq = keySeq(k);
     if (seq) send(seq);
   }
-  // pointerdown + preventDefault keeps the iOS keyboard from closing
-  for (const el of [$('#keys'), $('#keygrid'), $('#hostbar'), $('.tabs')]) {
+  // Keep an active software keyboard up through the entire tap. On iOS the
+  // synthesized mouse events after touchend can still blur the input. Activate
+  // the button here so clipboard reads also start inside the user gesture.
+  function keepKeyboard(el, input) {
+    let tap = null;
+    el.addEventListener('touchstart', e => {
+      const button = e.target.closest('button');
+      tap = button && e.touches.length === 1 && document.activeElement === input
+        ? { button, start: e.touches[0] } : null;
+    }, { passive: true });
+    el.addEventListener('touchmove', e => {
+      if (!tap) return;
+      const t = e.touches[0];
+      if (e.touches.length !== 1 || Math.hypot(t.clientX - tap.start.clientX, t.clientY - tap.start.clientY) > 10) tap = null;
+    }, { passive: true });
+    el.addEventListener('touchcancel', () => { tap = null; });
+    el.addEventListener('touchend', e => {
+      const button = tap?.button;
+      tap = null;
+      if (!button || e.touches.length || !e.cancelable) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (!button.contains(document.elementFromPoint(t.clientX, t.clientY))) return;
+      if (document.activeElement !== input) input.focus({ preventScroll: true });
+      button.click();
+    }, { passive: false });
+  }
+  keepKeyboard($('#keys'), ta);
+  keepKeyboard(menu, ta);
+  keepKeyboard(pasteSheet, pasteText);
+  for (const el of [$('#keys'), $('#keygrid'), $('#hostbar'), $('.tabs'), pasteSheet]) {
     el.addEventListener('pointerdown', e => { if (e.target.closest('button')) e.preventDefault(); });
   }
   $('#keys').addEventListener('click', e => { const b = e.target.closest('button'); if (b) press(b); });
@@ -319,20 +528,78 @@
       body.classList.toggle('kbd-open', window.innerHeight - vv.height > 120);
     }
     clearTimeout(fitTimer);
-    fitTimer = setTimeout(() => { try { fit.fit(); } catch { } }, 30);
+    fitTimer = setTimeout(fitTerm, 30);
+  }
+
+  // ---------- fit, wide mode, horizontal pan ----------
+  // Wide mode keeps at least `minCols` columns even when they don't fit the screen;
+  // the terminal is then wider than the phone and you pan left/right with a finger.
+  const WIDTHS = [0, 80, 100, 120];
+  let minCols = Number(LS.getItem('minCols')) || 0, panX = 0, followUntil = 0;
+  const cell = () => term._core._renderService.dimensions.css.cell;
+  const pad = () => { const cs = getComputedStyle(termEl); return { l: parseFloat(cs.paddingLeft) || 0, r: parseFloat(cs.paddingRight) || 0, t: parseFloat(cs.paddingTop) || 0, b: parseFloat(cs.paddingBottom) || 0 }; };
+  const visibleWidth = () => { const p = pad(); return termEl.clientWidth - p.l - p.r; };
+  function fitTerm() {
+    const c = cell();
+    if (!c || !c.width || !c.height || !termEl.clientWidth) return;
+    const p = pad();
+    const fitCols = Math.max(10, Math.floor((visibleWidth() - 4) / c.width));
+    const rows = Math.max(3, Math.floor((termEl.clientHeight - p.t - p.b) / c.height));
+    const cols = Math.max(fitCols, minCols);
+    if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+    term.element.style.width = cols > fitCols ? Math.ceil(cols * c.width + 4) + 'px' : '';
+    setPan(panX);
+  }
+  const hbar = $('#hbar');
+  function setPan(x) {
+    const vis = visibleWidth(), total = term.element.offsetWidth;
+    panX = Math.max(0, Math.min(total - vis, x)) || 0;
+    term.element.style.transform = panX ? `translateX(${-panX}px)` : '';
+    const wide = total > vis + 1;
+    hbar.hidden = !wide;
+    if (wide) { hbar.style.width = (vis / total * vis) + 'px'; hbar.style.transform = `translateX(${panX / total * vis}px)`; }
+  }
+  // focusing xterm's hidden textarea can make iOS scroll #term itself; undo that
+  termEl.addEventListener('scroll', () => { termEl.scrollLeft = 0; termEl.scrollTop = 0; });
+  // shortly after you type, keep the cursor in view (so the prompt pans back to the left)
+  term.onCursorMove(() => {
+    if (Date.now() > followUntil || !term.element.style.width) return;
+    const w = cell().width, x = term.buffer.active.cursorX * w, vis = visibleWidth();
+    if (x < panX + w) setPan(x - vis / 2);
+    else if (x > panX + vis - 2 * w) setPan(x - vis + 6 * w);
+  });
+  function setWide(n) {
+    minCols = n;
+    LS.setItem('minCols', n);
+    $('#wide-btn').textContent = n ? `↔ ${n}` : '↔ fit';
+    panX = 0;
+    fitTerm();
+    toast(n ? `Wide: ${n} columns, swipe sideways to pan` : 'Fit to screen');
+  }
+  $('#wide-btn').onclick = () => setWide(WIDTHS[(WIDTHS.indexOf(minCols) + 1) % WIDTHS.length] || 0);
+  $('#wide-btn').textContent = minCols ? `↔ ${minCols}` : '↔ fit';
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg; el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 1200);
   }
   window.addEventListener('resize', layout);
   window.visualViewport && window.visualViewport.addEventListener('resize', layout);
   window.visualViewport && window.visualViewport.addEventListener('scroll', layout);
 
-  function setFont(delta) {
-    const size = Math.max(8, Math.min(28, term.options.fontSize + delta));
+  function setFontSize(size) {
+    size = Math.max(6, Math.min(28, Math.round(size * 2) / 2));
+    if (size === term.options.fontSize) return;
     term.options.fontSize = size;
     LS.setItem('fontSize', size);
     layout();
+    setTimeout(() => toast(`${size}px · ${term.cols}×${term.rows}`), 40);
   }
-  $('#font-up').onclick = () => setFont(1);
-  $('#font-down').onclick = () => setFont(-1);
+  $('#font-up').onclick = () => setFontSize(Math.floor(term.options.fontSize) + 1);
+  $('#font-down').onclick = () => setFontSize(Math.ceil(term.options.fontSize) - 1);
 
   // ---------- sessions ----------
   async function fetchSessions() {
@@ -397,8 +664,106 @@
   $('#new-btn').onclick = newSession;
   $('#sheet-new').onclick = newSession;
 
+  // ---------- paste sheet ----------
+  $('#edit-btn').onclick = openEditor;
+  $('#paste-all').onclick = () => { pasteText.focus(); pasteText.select(); };
+  $('#paste-close').onclick = () => closePasteSheet(true);
+  $('#paste-send').onclick = () => submitPaste(false);
+  $('#paste-run').onclick = () => submitPaste(true);
+  $('#paste-clear').onclick = () => { pasteText.value = ''; pasteText.focus(); };
+  $('#select-done').onclick = closeSelect;
+  pasteSheet.addEventListener('click', e => { if (e.target === pasteSheet) closePasteSheet(true); });
+
+  // ---------- touch: scroll, pan, pinch, long-press ----------
+  // All touches on the terminal are handled here instead of by xterm, so the gestures
+  // don't fight: one finger scrolls (vertical) or pans (horizontal, wide mode), locked
+  // to whichever direction you start in; two fingers pinch the font size; touch and
+  // hold opens the Paste / Select / Edit line menu; a tap focuses the terminal (opens the keyboard).
+  {
+    let mode = null, x0 = 0, y0 = 0, lx = 0, ly = 0, lt = 0, vx = 0, vy = 0, acc = 0;
+    let holdTimer = null, held = false, pinchD0 = 0, pinchF0 = 0, raf = 0;
+    const dist = ts => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
+    const cancelHold = () => { clearTimeout(holdTimer); holdTimer = null; };
+    const stopFling = () => { cancelAnimationFrame(raf); raf = 0; };
+
+    function scrollPx(dy) {          // dy > 0: finger moved up, show later output
+      const h = cell().height || 16;
+      acc += dy;
+      const n = Math.trunc(acc / h);
+      if (!n) return;
+      acc -= n * h;
+      if (term.buffer.active.type === 'alternate') {
+        // full-screen apps (less, man, htop) have no scrollback: send arrow keys instead
+        const seq = (app() ? '\x1bO' : CSI) + (n > 0 ? 'B' : 'A');
+        rawSend(seq.repeat(Math.min(Math.abs(n), 5)));
+      } else term.scrollLines(n);
+    }
+    function fling(axis, v) {
+      let last = performance.now();
+      const step = now => {
+        const dt = Math.min(32, now - last); last = now;
+        if (axis === 'v') scrollPx(v * dt); else setPan(panX + v * dt);
+        v *= Math.pow(0.994, dt);
+        raf = Math.abs(v) > 0.03 ? requestAnimationFrame(step) : 0;
+      };
+      raf = requestAnimationFrame(step);
+    }
+
+    termEl.addEventListener('touchstart', e => {
+      e.stopPropagation();
+      stopFling();
+      if (e.touches.length >= 2) {
+        cancelHold();
+        mode = 'pinch'; pinchD0 = dist(e.touches); pinchF0 = term.options.fontSize;
+        return;
+      }
+      const t = e.touches[0];
+      mode = null; held = false; acc = 0; vx = vy = 0;
+      x0 = lx = t.clientX; y0 = ly = t.clientY; lt = performance.now();
+      cancelHold();
+      holdTimer = setTimeout(() => { holdTimer = null; held = true; openMenu(x0, y0); }, 500);
+    }, { capture: true, passive: true });
+
+    termEl.addEventListener('touchmove', e => {
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      if (mode === 'pinch') {
+        if (e.touches.length >= 2 && pinchD0) setFontSize(pinchF0 * dist(e.touches) / pinchD0);
+        return;
+      }
+      const t = e.touches[0];
+      if (!mode) {
+        const dx = t.clientX - x0, dy = t.clientY - y0;
+        if (Math.hypot(dx, dy) < 8) return;
+        cancelHold();
+        mode = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
+      }
+      const now = performance.now(), dt = Math.max(1, now - lt);
+      const ddx = lx - t.clientX, ddy = ly - t.clientY;
+      vx = 0.7 * (ddx / dt) + 0.3 * vx; vy = 0.7 * (ddy / dt) + 0.3 * vy;
+      lx = t.clientX; ly = t.clientY; lt = now;
+      if (mode === 'v') scrollPx(ddy);
+      else setPan(panX + ddx);
+    }, { capture: true, passive: false });
+
+    const end = e => {
+      e.stopPropagation();
+      cancelHold();
+      if (mode === 'pinch') { if (!e.touches.length) mode = null; return; }
+      if (e.type === 'touchend' && !mode && !held) { term.focus(); return; }   // tap
+      const fresh = performance.now() - lt < 80;
+      if (fresh && mode === 'v' && Math.abs(vy) > 0.2) fling('v', vy);
+      if (fresh && mode === 'h' && Math.abs(vx) > 0.2) fling('h', vx);
+      mode = null;
+    };
+    termEl.addEventListener('touchend', end, { capture: true });
+    termEl.addEventListener('touchcancel', end, { capture: true });
+    // stop iOS Safari from zooming the whole page on pinch
+    document.addEventListener('gesturestart', e => e.preventDefault());
+  }
+
   // ---------- go ----------
   renderPill();
   layout();
-  setTimeout(() => { fit.fit(); connect(sessionId); }, 50);
+  setTimeout(() => { fitTerm(); connect(sessionId); }, 50);
 })();
